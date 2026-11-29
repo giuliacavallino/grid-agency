@@ -11,13 +11,14 @@ import type {
   VideoDeviceInfo,
   VideoStreamRenderer,
 } from "@azure/communication-calling";
-import { CalendarClock, Check, Copy, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, Repeat, SendHorizontal, Users, Video, VideoOff, X } from "lucide-react";
+import { CalendarClock, Check, Copy, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, PictureInPicture2, Repeat, SendHorizontal, Users, Video, VideoOff, X } from "lucide-react";
 import { cn as clsx } from "@/lib/cn";
 import { Avatar, Button, Input, Spinner } from "@/components/ui";
 import { MeetMark, MeetShell } from "./brand";
 import { CallDone } from "./done";
 import { WaitingStage } from "./waiting";
 import { CallRecorder } from "./recorder";
+import { PipView, pipSupported, usePip } from "./pip";
 
 // Video-Call unter meet.grid-agency.de/<code> mit Azure Communication
 // Services: Vorschau mit Kamera und Mikro, Name eintragen, beitreten. Das
@@ -270,6 +271,8 @@ export function MeetRoom({ code }: { code: string }) {
   const leaving = useRef(false);
   const audio = useRef<AudioContext | null>(null);
   const recorder = useRef<CallRecorder | null>(null);
+  // Mini-Fenster mit den anderen im Call (beim Präsentieren)
+  const pip = usePip();
 
   // Tab zu: Aufnahme für andere im Call freigeben
   useEffect(() => {
@@ -422,6 +425,7 @@ export function MeetRoom({ code }: { code: string }) {
     if (leaving.current && reason) reason = null;
     leaving.current = false;
     setConnectedAt(null);
+    pip.close();
     // Verbindung weg: Aufnahme freigeben (sonst schließt der Server sie später ab)
     void recorder.current?.stop(false);
     recorder.current = null;
@@ -520,6 +524,9 @@ export function MeetRoom({ code }: { code: string }) {
       else {
         setNotice(null);
         await call.startScreenSharing();
+        // Gleich das Mini-Fenster dazu, damit man die anderen weiter sieht
+        // (klappt nur, solange der Klick noch frisch ist; sonst Button im Hinweis)
+        if (pipSupported() && !pip.win) void pip.open();
       }
     } catch (e) {
       console.error(e);
@@ -598,14 +605,31 @@ export function MeetRoom({ code }: { code: string }) {
           </span>
         </header>
 
+        {pip.win && (
+          <PipView
+            win={pip.win}
+            people={people}
+            onBack={() => {
+              window.focus();
+              pip.close();
+            }}
+          />
+        )}
         {(notice || call.isScreenSharingOn) && (
           <div className="mx-3 mb-2 flex items-start gap-3 rounded-2xl border border-snow/10 bg-surface px-4 py-2.5 text-sm" role="status">
             <MonitorUp className="mt-0.5 h-4 w-4 shrink-0 text-snow/60" />
             <p className="min-w-0 flex-1">{notice ?? "Du teilst deinen Bildschirm. Alle im Call sehen ihn."}</p>
             {call.isScreenSharingOn && !notice ? (
-              <button type="button" onClick={toggleScreen} className="shrink-0 rounded-full bg-error px-3 py-1 text-xs font-semibold text-sky">
-                Teilen beenden
-              </button>
+              <span className="flex shrink-0 flex-wrap items-center gap-2">
+                {pipSupported() && !pip.win && (
+                  <button type="button" onClick={() => void pip.open()} className="inline-flex items-center gap-1.5 rounded-full border border-snow/15 px-3 py-1 text-xs font-semibold hover:bg-snow/[0.06]">
+                    <PictureInPicture2 className="h-3.5 w-3.5" /> Gesichter im Mini-Fenster
+                  </button>
+                )}
+                <button type="button" onClick={toggleScreen} className="rounded-full bg-error px-3 py-1 text-xs font-semibold text-sky">
+                  Teilen beenden
+                </button>
+              </span>
             ) : (
               <button type="button" onClick={() => setNotice(null)} aria-label="Hinweis schließen" className="shrink-0 text-snow/50 hover:text-snow">
                 <X className="h-4 w-4" />
@@ -677,6 +701,11 @@ export function MeetRoom({ code }: { code: string }) {
           <ControlButton label={call.isScreenSharingOn ? "Teilen beenden" : "Bildschirm teilen"} active={!call.isScreenSharingOn} onClick={toggleScreen}>
             <MonitorUp className="h-5 w-5" />
           </ControlButton>
+          {pipSupported() && (
+            <ControlButton label={pip.win ? "Mini-Fenster schließen" : "Mini-Fenster (Gesichter beim Präsentieren)"} active={!pip.win} onClick={() => (pip.win ? pip.close() : void pip.open())}>
+              <PictureInPicture2 className="h-5 w-5" />
+            </ControlButton>
+          )}
           <ControlButton label={chatOpen ? "Chat schließen" : "Chat öffnen"} active={!chatOpen} badge={unread > 0 ? unread : undefined} onClick={openChat}>
             <MessageSquare className="h-5 w-5" />
           </ControlButton>
