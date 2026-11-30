@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { mailboxLabel } from "@/lib/config";
 import { graphFor, type Calendar } from "@/lib/graph";
-import { useCan } from "@/components/access";
+import { useCan, useMe } from "@/components/access";
 import { RichEditor, type RichEditorHandle } from "@/components/rich-editor";
 import { Button, Dialog, useToast } from "@/components/ui";
 import { isEmail, parseAddresses } from "../mail/format";
@@ -86,7 +86,13 @@ function EventForm({
   const toast = useToast();
   const editor = useRef<RichEditorHandle>(null);
   const [subject, setSubject] = useState("");
-  const [calendarId, setCalendarId] = useState(editable.find((c) => c.isDefaultCalendar)?.id ?? editable[0]?.id ?? "");
+  // Vorauswahl: der eigene Kalender (z. B. giulia@), nicht das Team-Postfach
+  const me = useMe();
+  const ownMailbox = me.data?.email?.toLowerCase();
+  const own = editable.filter((c) => c.mailbox.toLowerCase() === ownMailbox);
+  const fallbackId = (own.find((c) => c.isDefaultCalendar) ?? own[0] ?? editable.find((c) => c.isDefaultCalendar) ?? editable[0])?.id ?? "";
+  const [pickedId, setCalendarId] = useState<string | null>(null);
+  const calendarId = pickedId ?? fallbackId;
   const [required, setRequired] = useState("");
   const [optional, setOptional] = useState("");
   const [day, setDay] = useState(toInput(start, false));
@@ -124,7 +130,8 @@ function EventForm({
           method: "POST",
           body: JSON.stringify({ title: subject.trim(), start: startDate.toISOString(), minutes: Math.round((endDate.getTime() - startDate.getTime()) / 60_000), record }),
         });
-        place = room.url;
+        // Ort eingetragen (z. B. Büro): bleibt stehen, der Link steht im Text
+        place = place || room.url;
         body = `<p>Zum Video-Call über GRID Meet: <a href="${room.url}">${room.url}</a></p>${body}`;
       }
       await graphFor(calendar.mailbox).createEvent(calendar.id, {
@@ -196,14 +203,23 @@ function EventForm({
         <label htmlFor="ev-location" className={label}>
           Ort
         </label>
-        <input
-          id="ev-location"
-          value={meet && !allDay ? "" : location}
-          onChange={(e) => setLocation(e.target.value)}
-          disabled={meet && !allDay}
-          placeholder={meet && !allDay ? "GRID Meet (Link wird beim Eintragen erstellt)" : "Adresse oder Raum"}
-          className={input}
-        />
+        <div className="flex flex-col gap-1.5">
+          <input
+            id="ev-location"
+            value={location}
+            onChange={(e) => setLocation(e.target.value)}
+            placeholder={meet && !allDay ? "Adresse oder Raum (optional, sonst der GRID-Meet-Link)" : "Adresse oder Raum"}
+            className={input}
+          />
+          {meet && !allDay && location.trim() && (
+            <p className="text-[12px] text-snow/55">
+              Vor Ort statt Video-Call?{" "}
+              <button type="button" onClick={() => setMeet(false)} className="font-medium text-snow underline underline-offset-2">
+                GRID Meet ausschalten
+              </button>
+            </p>
+          )}
+        </div>
 
         {multiple && (
           <>
