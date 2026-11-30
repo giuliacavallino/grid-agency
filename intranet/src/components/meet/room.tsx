@@ -11,7 +11,7 @@ import type {
   VideoDeviceInfo,
   VideoStreamRenderer,
 } from "@azure/communication-calling";
-import { CalendarClock, Check, Copy, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, PictureInPicture2, Repeat, SendHorizontal, Users, Video, VideoOff, X } from "lucide-react";
+import { AudioWaveform, CalendarClock, Check, Copy, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, PictureInPicture2, Repeat, SendHorizontal, Users, Video, VideoOff, X } from "lucide-react";
 import { cn as clsx } from "@/lib/cn";
 import { Avatar, Button, Input, Spinner } from "@/components/ui";
 import { MeetMark, MeetShell } from "./brand";
@@ -38,6 +38,42 @@ let sdkPromise: Promise<Sdk> | null = null;
 const loadSdk = () => (sdkPromise ??= import("@azure/communication-calling"));
 
 const NAME_KEY = "grid-meet-name";
+const NOISE_KEY = "grid-meet-noise";
+
+/** Filter am eigenen Mikrofon (wie in Teams): Echo-Unterdrückung immer an
+ * (sonst hören die anderen sich selbst, wenn jemand ohne Kopfhörer spricht),
+ * Geräuschunterdrückung nach Wunsch (filtert Baustelle, Tastatur, Hund …).
+ * Jeweils KI-Filter von Microsoft, sonst der des Browsers. Liefert, welche
+ * Geräuschunterdrückung aktiv ist. */
+async function setNoiseSuppression(target: Call, on: boolean): Promise<"ki" | "browser" | "aus"> {
+  const stream = target.localAudioStreams[0];
+  if (!stream) return "aus";
+  const sdk = await loadSdk();
+  const effects = stream.feature(sdk.Features.AudioEffects);
+  const fx = await import("@azure/communication-calling-effects").catch(() => null);
+  const supported = (effect: Parameters<typeof effects.isSupported>[0]) => effects.isSupported(effect).catch(() => false);
+
+  // Echo: KI, sonst Browser
+  const echo = fx ? new fx.EchoCancellationEffect() : null;
+  const echoConfig = echo && (await supported(echo)) ? echo : (await supported("BrowserEchoCancellation")) ? ("BrowserEchoCancellation" as const) : undefined;
+
+  if (!on) {
+    await effects.stopEffects({ noiseSuppression: true }).catch(() => {});
+    if (echoConfig) await effects.startEffects({ echoCancellation: echoConfig }).catch((e) => console.error(e));
+    return "aus";
+  }
+  const deep = fx ? new fx.DeepNoiseSuppressionEffect() : null;
+  if (deep && (await supported(deep))) {
+    await effects.startEffects({ noiseSuppression: deep, ...(echoConfig ? { echoCancellation: echoConfig } : {}) });
+    return "ki";
+  }
+  if (await supported("BrowserNoiseSuppression")) {
+    await effects.startEffects({ noiseSuppression: "BrowserNoiseSuppression", ...(echoConfig ? { echoCancellation: echoConfig } : {}) });
+    return "browser";
+  }
+  if (echoConfig) await effects.startEffects({ echoCancellation: echoConfig }).catch((e) => console.error(e));
+  return "aus";
+}
 
 /** Bild eines lokalen oder entfernten Videostreams */
 function StreamView({ stream, mirrored, fit }: { stream: LocalVideoStream | RemoteVideoStream; mirrored?: boolean; fit?: boolean }) {
@@ -271,6 +307,13 @@ export function MeetRoom({ code }: { code: string }) {
   const leaving = useRef(false);
   const audio = useRef<AudioContext | null>(null);
   const recorder = useRef<CallRecorder | null>(null);
+  // Geräuschunterdrückung: Wunsch (an/aus) und was tatsächlich läuft
+  const [noise, setNoise] = useState(true);
+  const [noiseMode, setNoiseMode] = useState<"ki" | "browser" | "aus">("aus");
+  const noiseWanted = useRef(true);
+  useEffect(() => {
+    noiseWanted.current = noise;
+  }, [noise]);
   // Mini-Fenster mit den anderen im Call (beim Präsentieren)
   const pip = usePip();
 
@@ -294,6 +337,8 @@ export function MeetRoom({ code }: { code: string }) {
       const saved = localStorage.getItem(NAME_KEY);
       // eslint-disable-next-line react-hooks/set-state-in-effect -- gemerkter Name erst im Browser verfügbar
       if (saved) setName(saved);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- gemerkte Einstellung erst im Browser verfügbar
+      if (localStorage.getItem(NOISE_KEY) === "aus") setNoise(false);
     } catch {
       // ohne Speicher eben leer
     }
@@ -407,9 +452,20 @@ export function MeetRoom({ code }: { code: string }) {
     next.on("isLocalVideoStartedChanged", bump);
     next.on("isScreenSharingOnChanged", bump);
     let recordingAsked = false;
+    let noiseAsked = false;
+    // Anderes Mikrofon gewählt: Filter neu anwenden
+    next.on("localAudioStreamsUpdated", () => {
+      setNoiseSuppression(next, noiseWanted.current).then(setNoiseMode).catch((e) => console.error(e));
+    });
     next.on("stateChanged", () => {
       // Aufnahme starten, sobald der Anruf steht (der Server startet sie nur einmal)
-      if (next.state === "Connected") setConnectedAt((at) => at ?? Date.now());
+      if (next.state === "Connected") {
+        setConnectedAt((at) => at ?? Date.now());
+        if (!noiseAsked) {
+          noiseAsked = true;
+          setNoiseSuppression(next, noiseWanted.current).then(setNoiseMode).catch((e) => console.error(e));
+        }
+      }
       // Aufnahme im Browser: einer im Call nimmt auf, die anderen übernehmen bei Bedarf
       if (next.state === "Connected" && view?.recording && !recordingAsked && audio.current) {
         recordingAsked = true;
@@ -512,6 +568,33 @@ export function MeetRoom({ code }: { code: string }) {
   }
 
   const canShare = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia;
+
+  async function toggleNoise() {
+    if (!call) return;
+    const on = noiseMode === "aus";
+    setNoise(on);
+    try {
+      localStorage.setItem(NOISE_KEY, on ? "an" : "aus");
+    } catch {
+      // nur Komfort
+    }
+    try {
+      const mode = await setNoiseSuppression(call, on);
+      setNoiseMode(mode);
+      setNotice(
+        mode === "ki"
+          ? "Geräuschunterdrückung an: Hintergrundlärm (Baustelle, Tastatur, Straße) wird für die anderen herausgefiltert."
+          : mode === "browser"
+            ? "Einfache Geräuschunterdrückung an. Die KI-Unterdrückung gibt es in Chrome und Edge am Computer."
+            : on
+              ? "Geräuschunterdrückung wird von diesem Browser nicht unterstützt."
+              : "Geräuschunterdrückung aus."
+      );
+    } catch (e) {
+      console.error(e);
+      setNotice("Geräuschunterdrückung ließ sich nicht umschalten.");
+    }
+  }
 
   async function toggleScreen() {
     if (!call) return;
@@ -694,6 +777,13 @@ export function MeetRoom({ code }: { code: string }) {
         <footer className="flex shrink-0 items-center justify-center gap-3 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))]">
           <ControlButton label={call.isMuted ? "Mikrofon an" : "Stummschalten"} active={!call.isMuted} onClick={toggleMic}>
             {call.isMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+          </ControlButton>
+          <ControlButton
+            label={noiseMode === "aus" ? "Geräuschunterdrückung an" : `Geräuschunterdrückung aus (${noiseMode === "ki" ? "KI" : "Browser"} aktiv)`}
+            active={noiseMode !== "aus"}
+            onClick={toggleNoise}
+          >
+            <AudioWaveform className="h-5 w-5" />
           </ControlButton>
           <ControlButton label={own ? "Kamera aus" : "Kamera an"} active={!!own} onClick={toggleCamera}>
             {own ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
