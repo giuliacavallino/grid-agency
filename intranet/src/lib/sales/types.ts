@@ -88,6 +88,8 @@ export type Customer = {
   country?: string | null;
   vat_id?: string | null;
   billing_email?: string | null;
+  /** Rechnungen zusätzlich in CC (z. B. Ansprechpartnerin) */
+  billing_cc?: string | null;
   payment_terms_days?: number | null;
   sepa_mandate_reference?: string | null;
   sepa_holder?: string | null;

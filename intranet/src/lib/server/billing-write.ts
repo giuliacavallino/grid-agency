@@ -482,6 +482,24 @@ export async function pdfAttachment(id: string) {
 }
 
 /** Betreff und Text der Mail mit dem Beleg */
+const splitMails = (value: string | null | undefined) => (value ?? "").split(/[,;\s]+/).map((v) => v.trim()).filter(Boolean);
+
+/** Empfänger einer Rechnungsmail: Rechnungs-Adresse des Kunden (aktueller
+ * Stand), sonst die an der Rechnung bzw. die Haupt-Mail; dazu die CC-Adressen
+ * des Kunden. */
+export async function recipientsFor(doc: Pick<BillingDetail, "customer_id" | "recipient_email">) {
+  const customer = doc.customer_id
+    ? (check(await sb().from("customers").select("billing_email,billing_cc,email").eq("id", doc.customer_id).maybeSingle()) as {
+        billing_email: string | null;
+        billing_cc: string | null;
+        email: string | null;
+      } | null)
+    : null;
+  const to = splitMails(customer?.billing_email || doc.recipient_email || customer?.email);
+  const cc = splitMails(customer?.billing_cc).filter((a) => !to.includes(a));
+  return { to, cc };
+}
+
 export async function mailDraft(doc: BillingDetail) {
   const settings = await billingSettings();
   const reference = await referenceOf(doc);
@@ -525,15 +543,12 @@ export async function reminderDraft(doc: BillingDetail) {
     Signatur: settings.signature,
   };
   const extra = (text: string) => text.replace(/\{(\p{L}+)\}/gu, (match, key: string) => values[key] ?? match);
-  // Empfänger: an der Rechnung, sonst Rechnungs- bzw. Haupt-Mail des Kunden
-  let to = doc.recipient_email;
-  if (!to && doc.customer_id) {
-    const customer = check(await sb().from("customers").select("billing_email,email").eq("id", doc.customer_id).maybeSingle()) as { billing_email: string | null; email: string | null } | null;
-    to = customer?.billing_email || customer?.email || null;
-  }
+  // Empfänger: Rechnungs-Adresse des Kunden, CC wie hinterlegt
+  const recipients = await recipientsFor(doc);
   const dunning = level > 1;
   return {
-    to,
+    to: recipients.to.join(", ") || null,
+    cc: recipients.cc.join(", "),
     level,
     subject: fillText(extra(dunning ? settings.dunning_subject : settings.reminder_subject), doc, company),
     body: fillText(extra(dunning ? settings.dunning_body : settings.reminder_body), doc, company),
@@ -553,14 +568,15 @@ export async function markReminded(id: string, to: string, by: string) {
 export async function sendFromServer(id: string) {
   const attachment = await pdfAttachment(id);
   const { doc } = attachment;
-  const to = doc.recipient_email;
-  if (!to) throw new BillingError("Keine Empfänger-Adresse");
+  const { to, cc } = await recipientsFor(doc);
+  if (!to.length) throw new BillingError("Keine Empfänger-Adresse");
   const { subject, body } = await mailDraft(doc);
   await sendAppMail(FINANCE_MAILBOX, {
-    to: to.split(/[,;\s]+/).filter(Boolean),
+    to,
+    cc,
     subject,
     body,
     attachments: [{ name: attachment.name, contentType: attachment.contentType, contentBytes: attachment.contentBytes }],
   });
-  await markSent(id, to);
+  await markSent(id, [...to, ...cc.map((a) => `cc ${a}`)].join(", "));
 }

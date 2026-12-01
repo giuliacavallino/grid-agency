@@ -276,7 +276,7 @@ export function Customers() {
 
 type Form = Record<
   | "customer_number" | "name" | "status" | "industry" | "contact_name" | "email" | "phone" | "website"
-  | "street" | "zip" | "city" | "country" | "billing_email" | "vat_id" | "payment_terms_days" | "notes",
+  | "street" | "zip" | "city" | "country" | "billing_email" | "billing_cc" | "vat_id" | "payment_terms_days" | "notes",
   string
 >;
 
@@ -294,6 +294,7 @@ const toForm = (c: Customer | null): Form => ({
   city: c?.city ?? "",
   country: c?.country ?? "DE",
   billing_email: c?.billing_email ?? "",
+  billing_cc: c?.billing_cc ?? "",
   vat_id: c?.vat_id ?? "",
   payment_terms_days: c?.payment_terms_days != null ? String(c.payment_terms_days) : "",
   notes: c?.notes ?? "",
@@ -315,6 +316,7 @@ function fromForm(f: Form): Partial<Customer> {
     city: text("city"),
     country: text("country")?.toUpperCase() ?? "DE",
     billing_email: text("billing_email"),
+    billing_cc: text("billing_cc"),
     vat_id: text("vat_id"),
     payment_terms_days: f.payment_terms_days.trim() ? Number(f.payment_terms_days) : null,
     notes: text("notes"),
@@ -423,6 +425,7 @@ function MasterData({ customer, onEdit }: { customer: Customer; onEdit: () => vo
             )}
           </Fact>
           <Fact label="Rechnungs-E-Mail">{customer.billing_email ?? (customer.email && <span className="text-snow/45">wie Kontakt-E-Mail</span>)}</Fact>
+          {customer.billing_cc && <Fact label="Rechnung in CC">{customer.billing_cc}</Fact>}
           <Fact label="USt-IdNr.">{customer.vat_id}</Fact>
           <Fact label="Zahlungsziel">{customer.payment_terms_days != null ? `${customer.payment_terms_days} Tage` : <span className="text-snow/45">Standard</span>}</Fact>
         </FactGroup>
@@ -743,6 +746,9 @@ function CustomerDialog({
         <FormGroup title="Rechnung">
           <Field label="Rechnungs-E-Mail" className="col-span-2 sm:col-span-3">
             {(id) => <Input id={id} type="email" value={form.billing_email} onChange={set("billing_email")} />}
+          </Field>
+          <Field label="Rechnung in CC an" className="col-span-2 sm:col-span-6" hint="z. B. die Ansprechpartnerin; mehrere mit Komma trennen">
+            {(id) => <Input id={id} value={form.billing_cc} onChange={set("billing_cc")} placeholder="name@kunde.de" />}
           </Field>
           <Field label="USt-IdNr." className="col-span-1 sm:col-span-2">
             {(id) => <Input id={id} value={form.vat_id} onChange={set("vat_id")} placeholder="DE…" />}

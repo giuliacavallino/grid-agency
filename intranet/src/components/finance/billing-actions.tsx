@@ -342,8 +342,8 @@ function SendDialog({ doc, reminder = false, onClose }: { doc: BillingDetail; re
 
   // PDF, Empfänger, Betreff und Text vom Server
   useEffect(() => {
-    api<{ to: string | null; subject: string; body: string; attachment: FileAttachment }>(`${BILLING_URL}/${doc.id}/pdf?mail=${reminder ? "erinnerung" : "1"}`)
-      .then((m) => setMail({ to: m.to ?? "", cc: "", subject: m.subject, body: m.body, attachment: m.attachment }))
+    api<{ to: string | null; cc?: string; subject: string; body: string; attachment: FileAttachment }>(`${BILLING_URL}/${doc.id}/pdf?mail=${reminder ? "erinnerung" : "1"}`)
+      .then((m) => setMail({ to: m.to ?? "", cc: m.cc ?? "", subject: m.subject, body: m.body, attachment: m.attachment }))
       .catch((e: Error) => setError(e.message));
   }, [doc.id, reminder]);
 

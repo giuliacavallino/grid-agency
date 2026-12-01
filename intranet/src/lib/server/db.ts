@@ -27,7 +27,7 @@ export const TABLES = {
     columns: [
       "name", "contact_name", "email", "phone", "website", "industry", "city", "status",
       "source", "notes", "lead_id", "customer_number", "street", "zip", "country", "vat_id",
-      "billing_email", "payment_terms_days",
+      "billing_email", "billing_cc", "payment_terms_days",
     ],
     filters: ["status"],
     order: { column: "name", ascending: true },

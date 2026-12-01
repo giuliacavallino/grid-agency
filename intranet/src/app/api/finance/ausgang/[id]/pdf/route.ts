@@ -1,6 +1,6 @@
 import { withUser } from "@/lib/server/auth";
 import { billingPdfUrl, getBilling } from "@/lib/server/billing";
-import { BillingError, mailDraft, pdfAttachment, reminderDraft, renderPdf } from "@/lib/server/billing-write";
+import { BillingError, mailDraft, pdfAttachment, recipientsFor, reminderDraft, renderPdf } from "@/lib/server/billing-write";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -22,8 +22,10 @@ export const GET = withUser(async (_user, request, { params }: Context) => {
     if (mail) {
       const attachment = await pdfAttachment(id);
       const { subject, body } = await mailDraft(attachment.doc);
+      const recipients = await recipientsFor(attachment.doc);
       return Response.json({
-        to: attachment.doc.recipient_email,
+        to: recipients.to.join(", ") || attachment.doc.recipient_email,
+        cc: recipients.cc.join(", "),
         subject,
         body,
         attachment: { name: attachment.name, contentType: attachment.contentType, contentBytes: attachment.contentBytes },
