@@ -1,4 +1,5 @@
 import "server-only";
+import Anthropic from "@anthropic-ai/sdk";
 import { CallAutomationClient } from "@azure/communication-call-automation";
 import { db, sb } from "./db";
 import { meetEnabled } from "./meet";
@@ -376,6 +377,116 @@ export async function writeFollowUp(recordingId: string): Promise<FollowUp> {
   return followUp;
 }
 
+// ---------- Recap mit Claude (Themen, Entscheidungen, Aufgaben, Follow-up) ----------
+
+export type RecapTopic = { title: string; points: string[] };
+export type Recap = { topics: RecapTopic[]; decisions: string[]; open_questions: string[] };
+
+const RECAP_SYSTEM = `Du wertest Transkripte von Video-Calls der Social-Media- und Marketing-Agentur GRID AGENCY aus (Jour fixe mit Kunden, Erstgespräche, Kick-offs, Strategie-Calls). Aus dem Recap entstehen die Aufgaben im Kundenprojekt und die Follow-up-Mail an den Kunden. Antworte auf Deutsch.
+
+Gründlichkeit geht vor Kürze. Lies das ganze Transkript und erfasse JEDES Thema, über das gesprochen wurde, auch persönliche oder strategische Themen am Rand (z. B. die Positionierung der Kundin als Personal Brand, ein zweites Unternehmen der Kundin, Ideen für später). Lieber ein Thema zu viel als eins vergessen. Fasse nicht in vage Sätze zusammen („verschiedene Themen wurden besprochen“), sondern nenne das Konkrete: was genau, warum, mit welchen Zahlen, Namen, Plattformen, Terminen und Ideen.
+
+summary: 2 bis 4 Sätze Überblick: Worum ging es, was ist das wichtigste Ergebnis.
+topics: die besprochenen Themen in der Reihenfolge des Calls, je mit kurzem Titel (z. B. „Haus 2000“, „Positionierung Asia als Personal Brand“, „Instagram-Content Dezember“) und 2 bis 8 Punkten. Jeder Punkt ist ein vollständiger, konkreter Satz mit dem Inhalt aus dem Call (Ist-Stand, Idee, Begründung, vereinbarter nächster Schritt).
+decisions: was fest entschieden oder vereinbart wurde (leer, wenn nichts).
+open_questions: was offen blieb und noch geklärt werden muss (leer, wenn nichts).
+tasks: alle konkreten, umsetzbaren Aufgaben aus dem Call. Keine allgemeinen Absichten, keine Doppelungen.
+- title: kurz, im Imperativ (max. 80 Zeichen)
+- notes: Kontext aus dem Call, damit jemand ohne den Call die Aufgabe erledigen kann
+- owner: "grid", wenn GRID es erledigt; "kunde", wenn der Kunde etwas liefern oder tun muss
+- due_on: YYYY-MM-DD nur, wenn im Call ein Termin genannt wurde (relativ zum Call-Datum aufgelöst), sonst null
+follow_up: die Mail, die die Gastgeberin von GRID dem Kunden nach dem Call schickt. subject kurz, z. B. „Recap unser Call vom 09.12.“. body als reiner Text in genau diesem Stil:
+
+Hi Asia,
+Kurz zusammengefasst die Punkte von unserem Call gestern:
+
+Haus 2000:
+* Die Webseite von Haus 2000 braucht ein SEO-Update, damit die richtige URL und aktuelle Inhalte erscheinen. Aktuell findet man Haus 2000 bei Google nicht.
+* Haus 2000 soll als Tonstudio & Verlag positioniert werden; die Trennung der beiden Bereiche erfolgt über die Webseite.
+* Die Liste der Künstler für Brand-Kollaborationen habe ich von dir bekommen. Ich gehe dazu in den Deep Dive.
+
+Positionierung Asia als Personal Brand:
+* …
+
+Der nächste Termin ist wie gewohnt nächste Woche zur üblichen Zeit.
+
+Falls noch Fragen offen sind, melde dich gern.
+
+Regeln für die Mail: Anrede wie im Call (duzt man sich, „Hi <Vorname>,“, sonst „Hallo Frau/Herr <Nachname>,“ und Sie); ist der Vorname unsicher, „Hallo zusammen,“. Zeitangabe zum Call passend („gestern“, „heute“ oder „vom 09.12.“, je nach Abstand zum Schreibdatum). Ein Abschnitt je Thema mit Überschrift und Doppelpunkt, darunter Punkte mit „* “. Konkret und vollständig wie in topics, aus Sicht der Gastgeberin in der Ich- bzw. Wir-Form; Aufgaben des Kunden freundlich als Bitte im passenden Thema. Den Satz zum nächsten Termin nur bei einem Jour fixe oder wenn ein Termin genannt wurde. Keine Grußformel und kein Name am Ende: die Signatur hängt das Mailprogramm an. Kein Markdown außer „* “. Interne Themen (Preise anderer Kunden, Kritik am Kunden, Interna von GRID) gehören nicht in die Mail.
+
+Die Sprecher sind nummeriert (Sprecher 1, 2, …); ordne sie über den Inhalt den Teilnehmenden zu. Erfinde nichts, was nicht im Transkript steht.`;
+
+const stringList = { type: "array", items: { type: "string" } };
+const RECAP_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["summary", "topics", "decisions", "open_questions", "tasks", "follow_up"],
+  properties: {
+    summary: { type: "string" },
+    topics: {
+      type: "array",
+      items: { type: "object", additionalProperties: false, required: ["title", "points"], properties: { title: { type: "string" }, points: stringList } },
+    },
+    decisions: stringList,
+    open_questions: stringList,
+    tasks: SCHEMA.properties.tasks,
+    follow_up: { type: "object", additionalProperties: false, required: ["subject", "body"], properties: { subject: { type: "string" }, body: { type: "string" } } },
+  },
+};
+
+type RecapResult = { summary: string; recap: Recap; tasks: Proposal[]; follow_up: FollowUp };
+
+let anthropic: Anthropic | null = null;
+const claudeReady = () => !!process.env.ANTHROPIC_API_KEY;
+
+/** Recap mit Claude aus dem ganzen Transkript (ohne Kürzen) */
+async function recapWithClaude(context: string, phrases: Phrase[]): Promise<RecapResult> {
+  anthropic ??= new Anthropic();
+  const today = new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date());
+  const response = await anthropic.beta.messages.create({
+    model: "claude-opus-5-5",
+    max_tokens: 16000,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    output_config: { effort: "high", format: { type: "json_schema", schema: RECAP_SCHEMA } },
+    system: RECAP_SYSTEM,
+    messages: [{ role: "user", content: `${context}\nHeute (Schreibdatum der Mail): ${today}\n\nTranskript:\n${transcriptText(phrases)}` }],
+  });
+  const text = response.content.find((block) => block.type === "text");
+  if (response.stop_reason === "refusal" || !text || text.type !== "text") throw new Error("Recap konnte nicht erstellt werden");
+  if (response.stop_reason === "max_tokens") throw new Error("Recap zu lang, bitte erneut versuchen");
+  const parsed = JSON.parse(text.text) as Omit<RecapResult, "recap" | "follow_up"> & Recap & { follow_up: { subject: string; body: string } };
+  return {
+    summary: parsed.summary.trim(),
+    recap: { topics: parsed.topics, decisions: parsed.decisions, open_questions: parsed.open_questions },
+    tasks: parsed.tasks.map((t) => ({ ...t, due_on: t.due_on && /^\d{4}-\d{2}-\d{2}$/.test(t.due_on) ? t.due_on : null })),
+    follow_up: { subject: parsed.follow_up.subject.trim(), body: parsed.follow_up.body.trim(), created_at: new Date().toISOString() },
+  };
+}
+
+/** Kontext für die Auswertung: Call, Kunde */
+async function fullContext(meeting: Record<string, unknown>, recording: Record<string, unknown>) {
+  const lines = [callContext(meeting, recording), `Gastgeberin bzw. Gastgeber (GRID): ${meeting.host_name ?? "GRID"}`];
+  if (meeting.customer_id) {
+    const customer = await db().get("customers", String(meeting.customer_id));
+    if (customer?.name) lines.push(`Kunde: ${customer.name}${customer.contact_name ? ` (Ansprechpartner*in: ${customer.contact_name})` : ""}`);
+  }
+  return lines.join("\n");
+}
+
+/** Recap (Zusammenfassung, Themen, Follow-up) aus dem gespeicherten
+ * Transkript neu schreiben. Aufgaben bleiben, wie sie sind. */
+export async function rewriteRecap(recordingId: string) {
+  const recording = await db().get("meeting_recordings", recordingId);
+  const phrases = ((recording?.transcript as { phrases?: Phrase[] } | null)?.phrases ?? []) as Phrase[];
+  if (!recording || !phrases.length) throw new Error("Zu diesem Call gibt es kein Transkript");
+  if (!claudeReady()) return { follow_up: await writeFollowUp(recordingId) };
+  const meeting = (await db().get("meetings", String(recording.meeting_id)))!;
+  const result = await recapWithClaude(await fullContext(meeting, recording), phrases);
+  await db().update("meeting_recordings", recordingId, { summary: result.summary, recap: result.recap, follow_up: result.follow_up });
+  return { summary: result.summary, recap: result.recap, follow_up: result.follow_up };
+}
+
 /** Passendes Kundenprojekt in Aufgaben (über Kunde oder Lead des Raums) */
 async function projectFor(meeting: Record<string, unknown>) {
   let customerId = meeting.customer_id as string | null;
@@ -414,8 +525,19 @@ export async function processRecording(recordingId: string) {
     }
 
     const meeting = (await db().get("meetings", String(recording.meeting_id)))!;
-    const context = callContext(meeting, recording);
-    const result = phrases.length ? await evaluate(context, phrases) : { summary: "Im Call wurde nichts gesagt, das sich transkribieren ließ.", tasks: [] };
+    // Recap mit Claude (gründlich, mit Themen und Follow-up); ohne Schlüssel wie bisher Azure OpenAI
+    let recap: RecapResult | null = null;
+    if (phrases.length && claudeReady()) {
+      recap = await recapWithClaude(await fullContext(meeting, recording), phrases).catch((e) => {
+        console.error(e);
+        return null;
+      });
+    }
+    const result = recap
+      ? { summary: recap.summary, tasks: recap.tasks }
+      : phrases.length
+        ? await evaluate(callContext(meeting, recording), phrases)
+        : { summary: "Im Call wurde nichts gesagt, das sich transkribieren ließ.", tasks: [] };
 
     const project = await projectFor(meeting);
     const now = Date.now() / 1000;
@@ -448,10 +570,12 @@ export async function processRecording(recordingId: string) {
       transcript: { phrases },
       chunks: null,
       summary: result.summary,
+      recap: recap?.recap ?? null,
+      follow_up: recap?.follow_up ?? null,
       processed_at: new Date().toISOString(),
     });
-    // Follow-up-Mail gleich mitschreiben; scheitert sie, bleibt die Auswertung
-    await writeFollowUp(recordingId).catch((e) => console.error(e));
+    // Follow-up-Mail ohne Claude-Recap separat schreiben; scheitert sie, bleibt die Auswertung
+    if (!recap) await writeFollowUp(recordingId).catch((e) => console.error(e));
     if (meeting.lead_id) {
       await db().insert("lead_activities", {
         lead_id: meeting.lead_id,
