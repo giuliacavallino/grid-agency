@@ -1,5 +1,5 @@
 import "server-only";
-import { randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { CommunicationIdentityClient } from "@azure/communication-identity";
 import { lastOccurrence, nextOccurrence, rhythmLabel, type Recurrence } from "@/lib/jourfix";
 import { db, sb } from "./db";
@@ -149,6 +149,66 @@ export async function moveRoom(code: string, start: number, minutes: number, tit
       ...(title ? { title: title.slice(0, 200) } : {}),
     })
     .eq("id", data.id);
+}
+
+// ---------- Wartebereich ----------
+
+/** So lange gilt jemand im Wartebereich als da (fragt alle 2 s nach) */
+const LOBBY_SEEN_MS = 30_000;
+const lobbyHash = (secret: string) => createHash("sha256").update(secret).digest("hex");
+
+/** Externe Person klopft an: Eintrag im Wartebereich, Antwort mit Geheimnis
+ * zum Nachfragen (lobbyStatus) */
+export async function knock(code: string, name: string) {
+  const data = await room(code);
+  if (!meetEnabled()) throw new MeetError("Video-Calls sind gerade nicht verfügbar.", 503);
+  const clean = name.trim().slice(0, 80);
+  if (!clean) throw new MeetError("Bitte gib deinen Namen ein.", 400);
+  const secret = randomBytes(24).toString("base64url");
+  const { data: row, error } = await sb().from("meeting_lobby").insert({ meeting_id: data.id, name: clean, secret_hash: lobbyHash(secret) }).select("id").single();
+  if (error) throw new Error(error.message);
+  return { waiting: true as const, request_id: row.id as string, secret };
+}
+
+/** Gast fragt nach: wartet, abgelehnt oder (einmalig) der Zugang zum Call */
+export async function lobbyStatus(code: string, id: string, secret: string) {
+  const data = await room(code);
+  const { data: row } = await sb().from("meeting_lobby").select("id,meeting_id,name,status,secret_hash").eq("id", id).maybeSingle();
+  if (!row || row.meeting_id !== data.id || row.secret_hash !== lobbyHash(secret)) throw new MeetError("Anfrage nicht gefunden. Bitte erneut beitreten.", 404);
+  if (row.status === "abgelehnt") return { status: "abgelehnt" as const };
+  if (row.status === "wartet") {
+    await sb().from("meeting_lobby").update({ last_seen_at: new Date().toISOString() }).eq("id", id);
+    return { status: "wartet" as const };
+  }
+  // Zugelassen: Zugang genau einmal ausgeben
+  const { data: taken } = await sb().from("meeting_lobby").update({ status: "drin" }).eq("id", id).eq("status", "zugelassen").select("id").maybeSingle();
+  if (!taken) throw new MeetError("Bitte erneut beitreten.", 409);
+  return { status: "zugelassen" as const, ...(await joinRoom(code, row.name as string)) };
+}
+
+/** Team: wer gerade im Wartebereich steht */
+export async function lobbyList(code: string) {
+  const data = await room(code);
+  const { data: rows } = await sb()
+    .from("meeting_lobby")
+    .select("id,name,created_at")
+    .eq("meeting_id", data.id)
+    .eq("status", "wartet")
+    .gt("last_seen_at", new Date(Date.now() - LOBBY_SEEN_MS).toISOString())
+    .order("created_at");
+  return (rows ?? []) as { id: string; name: string; created_at: string }[];
+}
+
+/** Team: annehmen oder ablehnen */
+export async function lobbyDecide(code: string, id: string, admit: boolean, by: string) {
+  const data = await room(code);
+  await sb()
+    .from("meeting_lobby")
+    .update({ status: admit ? "zugelassen" : "abgelehnt", decided_by: by, decided_at: new Date().toISOString() })
+    .eq("id", id)
+    .eq("meeting_id", data.id)
+    .eq("status", "wartet");
+  return lobbyList(code);
 }
 
 /** Raum für die Aufnahme: ID und ob aufgezeichnet werden darf */
