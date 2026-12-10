@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AlertTriangle, Bot, Check, ChevronDown, Copy, FileText, Mail, PenLine, RotateCcw, Video, X } from "lucide-react";
+import { AlertTriangle, Bot, Check, ChevronDown, Copy, FileText, Mail, PenLine, RotateCcw, Trash2, Video, X } from "lucide-react";
 import { DOMAIN } from "@/lib/config";
 import { graphErrorMessage, graphFor } from "@/lib/graph";
 import { useMe } from "@/components/access";
@@ -113,8 +113,8 @@ function ProposalRow({ proposal, projects, fixed }: { proposal: Proposal; projec
           <Button size="sm" variant={proposal.owner === "kunde" ? "primary" : "secondary"} icon={<Check className="h-4 w-4" />} onClick={() => decide("uebernehmen")} disabled={!project || !!busy} loading={busy === "uebernehmen"} loadingText="Wird übernommen …">
             Übernehmen
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => decide("verwerfen")} disabled={!!busy} loading={busy === "verwerfen"} loadingText="…">
-            Verwerfen
+          <Button size="sm" variant="ghost" icon={<Trash2 className="h-4 w-4" />} onClick={() => decide("verwerfen")} disabled={!!busy} loading={busy === "verwerfen"} loadingText="…">
+            Löschen
           </Button>
         </div>
       )}
@@ -291,9 +291,10 @@ function RecordingCard({ recording, meeting, proposals, projects, fixed }: { rec
       {recording.recap && <RecapView recap={recording.recap} />}
       {recording.status === "fertig" && recording.summary && <FollowUpBox recording={recording} meeting={meeting} />}
 
-      {proposals.length > 0 && (
+      {/* Verworfene verschwinden (bleiben nur gespeichert, damit sie nicht wiederkommen) */}
+      {proposals.some((p) => p.status !== "verworfen") && (
         <ul className="mt-4 flex flex-col gap-2">
-          {proposals.map((p) => (
+          {proposals.filter((p) => p.status !== "verworfen").map((p) => (
             <ProposalRow key={p.id} proposal={p} projects={projects} fixed={fixed} />
           ))}
         </ul>
