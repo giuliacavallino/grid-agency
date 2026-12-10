@@ -37,6 +37,7 @@ type Recording = {
   transcript: { phrases?: { speaker: number | null; offset_ms: number; text: string }[] } | null;
   summary: string | null;
   follow_up: FollowUp | null;
+  recap: { topics: { title: string; points: string[] }[]; decisions: string[]; open_questions: string[] } | null;
 };
 type Proposal = {
   id: string;
@@ -121,6 +122,48 @@ function ProposalRow({ proposal, projects, fixed }: { proposal: Proposal; projec
   );
 }
 
+/** Recap: besprochene Themen mit Punkten, Entscheidungen, offene Fragen */
+function RecapView({ recap }: { recap: NonNullable<Recording["recap"]> }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div className="mt-4">
+      <button type="button" onClick={() => setOpen((v) => !v)} className="inline-flex items-center gap-1.5 text-sm font-medium text-snow/70 hover:text-snow" aria-expanded={open}>
+        Themen ({recap.topics.length})
+        <ChevronDown className={clsx("h-4 w-4 transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="mt-3 grid gap-3">
+          {recap.topics.map((topic, i) => (
+            <section key={i} className="rounded-2xl bg-snow/[0.04] px-4 py-3">
+              <h3 className="text-sm font-semibold">{topic.title}</h3>
+              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm text-snow/75">
+                {topic.points.map((point, j) => (
+                  <li key={j}>{point}</li>
+                ))}
+              </ul>
+            </section>
+          ))}
+          {[
+            ["Entschieden", recap.decisions],
+            ["Offen", recap.open_questions],
+          ].map(([label, list]) =>
+            (list as string[]).length ? (
+              <section key={label as string} className="rounded-2xl border border-snow/10 px-4 py-3">
+                <h3 className="text-sm font-semibold">{label as string}</h3>
+                <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm text-snow/75">
+                  {(list as string[]).map((point, j) => (
+                    <li key={j}>{point}</li>
+                  ))}
+                </ul>
+              </section>
+            ) : null
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Follow-up-Mail an den Kunden: legt sie als Entwurf (mit Signatur) im
  * eigenen Outlook an, an die Kunden-Adressen aus der Einladung. Gesendet wird
  * erst nach dem Gegenlesen aus Outlook. */
@@ -151,7 +194,7 @@ function FollowUpBox({ recording, meeting }: { recording: Recording; meeting?: M
       await api<FollowUp>(`/api/aufgaben/aufnahmen/${recording.id}/follow-up`, { method: "POST" });
       revalidate("/api/sales/meeting_recordings");
       setOpen(true);
-      toast("Follow-up-Mail geschrieben");
+      toast("Recap und Follow-up-Mail neu erstellt");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Hat nicht geklappt", "error");
     }
@@ -162,7 +205,7 @@ function FollowUpBox({ recording, meeting }: { recording: Recording; meeting?: M
     return (
       <div className="mt-4">
         <Button size="sm" icon={<PenLine className="h-4 w-4" />} onClick={write} loading={busy === "write"} loadingText="Wird geschrieben …">
-          Follow-up-Mail schreiben
+          Recap und Follow-up-Mail erstellen
         </Button>
       </div>
     );
@@ -184,7 +227,7 @@ function FollowUpBox({ recording, meeting }: { recording: Recording; meeting?: M
           aria-label="Text kopieren"
           onClick={() => navigator.clipboard.writeText(`${followUp.subject}\n\n${followUp.body}`).then(() => toast("Kopiert"))}
         />
-        <Button size="sm" variant="ghost" icon={<RotateCcw className="h-4 w-4" />} onClick={write} loading={busy === "write"} loadingText="…" disabled={busy !== null} aria-label="Neu schreiben" title="Neu schreiben (z. B. nach übernommenen Aufgaben)" />
+        <Button size="sm" variant="ghost" icon={<RotateCcw className="h-4 w-4" />} onClick={write} loading={busy === "write"} loadingText="…" disabled={busy !== null} aria-label="Recap neu erstellen" title="Recap und Follow-up aus dem Transkript neu erstellen (Aufgaben bleiben)" />
       </div>
       {open && <p className="mt-3 text-sm whitespace-pre-line text-snow/75">{followUp.body}</p>}
     </div>
@@ -245,6 +288,7 @@ function RecordingCard({ recording, meeting, proposals, projects, fixed }: { rec
       )}
 
       {recording.summary && <p className="mt-4 text-[15px] leading-relaxed text-snow/80">{recording.summary}</p>}
+      {recording.recap && <RecapView recap={recording.recap} />}
       {recording.status === "fertig" && recording.summary && <FollowUpBox recording={recording} meeting={meeting} />}
 
       {proposals.length > 0 && (
