@@ -4,6 +4,8 @@ import { api } from "@/lib/api";
 import { mutate, useResource } from "@/lib/data";
 import type { VaultItem } from "@/lib/vault";
 
+// Achtung: mutate() trifft alle Cache-Einträge mit diesem Präfix, auch
+// /api/vault/status; deshalb nur Listen anfassen.
 const BASE = "/api/vault";
 
 export const useVault = () => useResource<VaultItem[]>(BASE);
@@ -20,19 +22,19 @@ export type VaultPatch = Partial<Pick<VaultItem, "project_id" | "internal" | "ti
 
 export async function createVaultItem(values: VaultPatch) {
   const item = await api<VaultItem>(BASE, { method: "POST", body: JSON.stringify(values) });
-  mutate<VaultItem[]>(BASE, (items) => [...items, item]);
+  mutate<VaultItem[]>(BASE, (items) => (Array.isArray(items) ? [...items, item] : items));
   return item;
 }
 
 export async function updateVaultItem(id: string, patch: VaultPatch) {
   const item = await api<VaultItem>(`${BASE}/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
-  mutate<VaultItem[]>(BASE, (items) => items.map((i) => (i.id === id ? item : i)));
+  mutate<VaultItem[]>(BASE, (items) => (Array.isArray(items) ? items.map((i) => (i.id === id ? item : i)) : items));
   return item;
 }
 
 export async function deleteVaultItem(id: string) {
   await api(`${BASE}/${id}`, { method: "DELETE" });
-  mutate<VaultItem[]>(BASE, (items) => items.filter((i) => i.id !== id));
+  mutate<VaultItem[]>(BASE, (items) => (Array.isArray(items) ? items.filter((i) => i.id !== id) : items));
 }
 
 /** Holt das Passwort vom Server (wird dort protokolliert). */
