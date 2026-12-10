@@ -14,6 +14,8 @@ import type {
 import { AudioWaveform, CalendarClock, Check, Copy, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, PictureInPicture2, Repeat, SendHorizontal, Users, Video, VideoOff, X } from "lucide-react";
 import { cn as clsx } from "@/lib/cn";
 import { Avatar, Button, Input, Spinner } from "@/components/ui";
+import { api } from "@/lib/api";
+import { getIdToken } from "@/lib/auth";
 import { MeetMark, MeetShell } from "./brand";
 import { CallDone } from "./done";
 import { WaitingStage } from "./waiting";
@@ -27,7 +29,7 @@ import { PipView, pipSupported, usePip } from "./pip";
 /** recording: Calls werden aufgezeichnet und transkribiert (Hinweis unter „Jetzt beitreten“) */
 /** series: Jour fixe, z. B. „Jeden Dienstag, 10:00“; starts_at ist dann der nächste Termin */
 type View = { title: string; starts_at: string; ends_at: string; host_name: string | null; recording?: boolean; series?: string | null };
-type Phase = "lobby" | "joining" | "call" | "left";
+type Phase = "lobby" | "joining" | "knocking" | "call" | "left";
 
 const TZ = "Europe/Berlin";
 const day = new Intl.DateTimeFormat("de-DE", { timeZone: TZ, weekday: "long", day: "numeric", month: "long" });
@@ -314,6 +316,12 @@ export function MeetRoom({ code }: { code: string }) {
   useEffect(() => {
     noiseWanted.current = noise;
   }, [noise]);
+  // Wartebereich: Team (mit GRID-Konto) ist Gastgeber und lässt Externe rein
+  const [hostMode, setHostMode] = useState(false);
+  const knock = useRef<{ id: string; secret: string } | null>(null);
+  const [lobby, setLobby] = useState<{ id: string; name: string }[]>([]);
+  const [deciding, setDeciding] = useState<string | null>(null);
+
   // Mini-Fenster mit den anderen im Call (beim Präsentieren)
   const pip = usePip();
 
@@ -381,6 +389,39 @@ export function MeetRoom({ code }: { code: string }) {
 
   // Chat: alle paar Sekunden neue Nachrichten holen, solange man im Call ist
   const inCall = !!call;
+
+  // Gastgeber*in: Wartebereich alle 3 Sekunden prüfen, bei Neuen kurzer Ton
+  useEffect(() => {
+    if (!inCall || !hostMode) return;
+    let stop = false;
+    let known = new Set<string>();
+    async function poll() {
+      try {
+        const list = await api<{ id: string; name: string }[]>(`/api/meet/${code}/warteraum`);
+        if (stop) return;
+        if (list.some((l) => !known.has(l.id)) && audio.current) {
+          const tone = audio.current.createOscillator();
+          const gain = audio.current.createGain();
+          tone.frequency.value = 880;
+          gain.gain.setValueAtTime(0.08, audio.current.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.0001, audio.current.currentTime + 0.4);
+          tone.connect(gain).connect(audio.current.destination);
+          tone.start();
+          tone.stop(audio.current.currentTime + 0.4);
+        }
+        known = new Set(list.map((l) => l.id));
+        setLobby(list);
+      } catch {
+        // nächster Versuch beim nächsten Takt
+      }
+      if (!stop) timer = window.setTimeout(poll, 3000);
+    }
+    let timer = window.setTimeout(poll, 0);
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
+  }, [inCall, hostMode, code]);
   useEffect(() => {
     if (!inCall) return;
     let stop = false;
@@ -494,6 +535,50 @@ export function MeetRoom({ code }: { code: string }) {
     if (cameraInfo.current) setCamera(new (await loadSdk()).LocalVideoStream(cameraInfo.current));
   }
 
+  /** Im Wartebereich alle 2 Sekunden nachfragen, bis angenommen oder abgelehnt */
+  async function waitForAdmission(): Promise<{ token: string; group_id: string } | null> {
+    while (knock.current) {
+      const { id, secret } = knock.current;
+      try {
+        const response = await fetch(`/api/meet/${code}/warteraum/${id}?secret=${encodeURIComponent(secret)}`, { cache: "no-store" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error ?? "Beitreten hat nicht geklappt.");
+        if (data.status === "zugelassen") {
+          knock.current = null;
+          return data;
+        }
+        if (data.status === "abgelehnt") {
+          knock.current = null;
+          setJoinError("Du wurdest leider nicht in den Call gelassen.");
+          setPhase("lobby");
+          return null;
+        }
+      } catch (e) {
+        knock.current = null;
+        setJoinError(e instanceof Error ? e.message : "Beitreten hat nicht geklappt.");
+        setPhase("lobby");
+        return null;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    }
+    return null;
+  }
+
+  function cancelKnock() {
+    knock.current = null;
+    setPhase("lobby");
+  }
+
+  async function decide(id: string, admit: boolean) {
+    setDeciding(id);
+    try {
+      setLobby(await api<{ id: string; name: string }[]>(`/api/meet/${code}/warteraum`, { method: "POST", body: JSON.stringify({ id, admit }) }));
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "Hat nicht geklappt");
+    }
+    setDeciding(null);
+  }
+
   async function join() {
     setJoinError(null);
     setPhase("joining");
@@ -505,13 +590,27 @@ export function MeetRoom({ code }: { code: string }) {
       // ohne Web Audio keine Aufnahme, der Call geht trotzdem
     }
     try {
+      // Übers Intranet (nicht meet.…) mit GRID-Konto: direkt rein, ohne Wartebereich
+      let auth: Record<string, string> = {};
+      if (!window.location.hostname.startsWith("meet.")) {
+        const token = await Promise.race([getIdToken().catch(() => null), new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000))]);
+        if (token) auth = { Authorization: `Bearer ${token}` };
+      }
       const response = await fetch(`/api/meet/${code}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...auth },
         body: JSON.stringify({ name: name.trim() }),
       });
-      const data = await response.json();
+      let data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Beitreten hat nicht geklappt.");
+      setHostMode(!!data.host);
+      // Extern: anklopfen und warten, bis jemand aus dem Team annimmt
+      if (data.waiting) {
+        knock.current = { id: data.request_id, secret: data.secret };
+        setPhase("knocking");
+        data = await waitForAdmission();
+        if (!data) return;
+      }
       const sdk = await loadSdk();
       const { AzureCommunicationTokenCredential } = await import("@azure/communication-common");
       client.current ??= new sdk.CallClient();
@@ -650,8 +749,8 @@ export function MeetRoom({ code }: { code: string }) {
       .find(({ stream }) => stream.mediaStreamType === "ScreenSharing" && stream.isAvailable);
     const own = call.localVideoStreams.find((s) => s.mediaStreamType === "Video");
     const connecting = call.state !== "Connected";
-    const hostFirst = view.host_name?.split(" ")[0]?.toLowerCase();
-    const isHost = !!hostFirst && name.trim().toLowerCase().startsWith(hostFirst);
+    // Gastgeber*in: übers Intranet mit GRID-Konto beigetreten
+    const isHost = hostMode;
     // Wartebereich nur für Gäste; wer den Call organisiert, ist direkt im Call
     const alone = people.length === 0 && !connecting;
     const waiting = alone && !isHost;
@@ -688,6 +787,24 @@ export function MeetRoom({ code }: { code: string }) {
           </span>
         </header>
 
+        {hostMode && lobby.length > 0 && (
+          <div className="mx-3 mb-2 flex flex-col gap-2 rounded-2xl border border-snow/10 bg-surface px-4 py-2.5 text-sm" role="status" aria-live="polite">
+            {lobby.map((guest) => (
+              <div key={guest.id} className="flex flex-wrap items-center gap-3">
+                <Users className="h-4 w-4 shrink-0 text-snow/60" />
+                <p className="min-w-0 flex-1">
+                  <span className="font-semibold">{guest.name}</span> wartet auf Einlass
+                </p>
+                <Button size="sm" variant="ghost" onClick={() => decide(guest.id, false)} disabled={deciding !== null} loading={deciding === guest.id} loadingText="…">
+                  Ablehnen
+                </Button>
+                <Button size="sm" variant="primary" icon={<Check className="h-4 w-4" />} onClick={() => decide(guest.id, true)} disabled={deciding !== null}>
+                  Annehmen
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
         {pip.win && (
           <PipView
             win={pip.win}
@@ -879,9 +996,31 @@ export function MeetRoom({ code }: { code: string }) {
             </label>
             {deviceError && <p className="rounded-xl bg-error/10 px-3 py-2 text-sm text-error">{deviceError}</p>}
             {joinError && <p className="rounded-xl bg-error/10 px-3 py-2 text-sm text-error">{joinError}</p>}
-            <Button type="submit" variant="primary" className="w-full" loading={joining} loadingText="Wird verbunden …" disabled={!name.trim() || !devicesReady}>
-              {phase === "left" ? "Wieder beitreten" : "Jetzt beitreten"}
-            </Button>
+            {phase === "knocking" ? (
+              <div className="flex items-start gap-3 rounded-2xl border border-snow/10 bg-surface px-4 py-3 text-sm" role="status" aria-live="polite">
+                <Spinner className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">Du bist im Wartebereich.</p>
+                  <p className="mt-0.5 text-snow/60">Das GRID-Team lässt dich gleich in den Call. Bitte lass diese Seite offen.</p>
+                </div>
+                <button type="button" onClick={cancelKnock} className="shrink-0 text-xs text-snow/55 underline underline-offset-2 hover:text-snow">
+                  Abbrechen
+                </button>
+              </div>
+            ) : (
+              <Button type="submit" variant="primary" className="w-full" loading={joining} loadingText="Wird verbunden …" disabled={!name.trim() || !devicesReady}>
+                {phase === "left" ? "Wieder beitreten" : "Jetzt beitreten"}
+              </Button>
+            )}
+            {phase !== "knocking" && typeof window !== "undefined" && window.location.hostname.startsWith("meet.") && (
+              <p className="text-xs text-snow/55">
+                Aus dem GRID-Team?{" "}
+                <a href={`${window.location.origin.replace("//meet.", "//intranet.")}/m/${code}`} className="font-medium text-snow underline underline-offset-2">
+                  Mit deinem Konto beitreten
+                </a>{" "}
+                (ohne Wartebereich)
+              </p>
+            )}
             {view.recording && (
               <p className="text-xs leading-relaxed text-snow/55">
                 Mit Klick auf „Jetzt beitreten“ stimmst du zu, dass der Call aufgezeichnet (nur Ton) und transkribiert wird. Daraus erstellen wir eine

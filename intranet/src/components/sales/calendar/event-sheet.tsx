@@ -106,7 +106,8 @@ export function EventSheet({
           {event.location && <Row icon={MapPin}>{event.location}</Row>}
           {event.joinUrl && (
             <a
-              href={event.joinUrl}
+              // GRID Meet übers Intranet öffnen: mit Konto direkt rein (kein Wartebereich)
+              href={event.joinUrl.replace(/^https:\/\/meet\.grid-agency\.de\/(?=[a-z2-9]{3}-[a-z2-9]{4}-[a-z2-9]{3}$)/, "/m/")}
               target="_blank"
               rel="noopener"
               className="inline-flex h-10 w-fit items-center gap-2 rounded-full bg-snow px-4 font-medium text-sky hover:opacity-90"
