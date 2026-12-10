@@ -451,7 +451,8 @@ export function NewVaultDialog({
 }) {
   const toast = useToast();
   const locked = useVaultReady() === false;
-  const [scope, setScope] = useState(projectId ?? "");
+  // Geschäftsführung: neue Zugänge ohne Kunde standardmäßig intern (nur GF)
+  const [scope, setScope] = useState(projectId ?? (management ? INTERNAL : ""));
   const [form, setForm] = useState({ title: "", username: "", password: "", url: "" });
   const [busy, setBusy] = useState(false);
   const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [key]: e.target.value }));
