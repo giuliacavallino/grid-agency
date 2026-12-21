@@ -151,6 +151,34 @@ export async function moveRoom(code: string, start: number, minutes: number, tit
     .eq("id", data.id);
 }
 
+// ---------- Team-Geräte (Gastgeber*in auch über Outlook-Links) ----------
+
+const DEVICE_DAYS = 180;
+export const TEAM_HEADER = "x-grid-team";
+
+/** Gerät einer Person aus dem Team merken; liefert das Token fürs Gerät */
+export async function issueTeamDevice(email: string, name: string) {
+  const token = randomBytes(32).toString("base64url");
+  const { error } = await sb()
+    .from("meet_team_devices")
+    .insert({ token_hash: lobbyHash(token), email: email.toLowerCase(), name, expires_at: new Date(Date.now() + DEVICE_DAYS * 86_400_000).toISOString() });
+  if (error) throw new Error(error.message);
+  return token;
+}
+
+/** E-Mail und Name zum Geräte-Token (verlängert die Laufzeit bei Nutzung) */
+export async function teamDevice(token: string) {
+  if (!token || token.length < 20) return null;
+  const hash = lobbyHash(token);
+  const { data } = await sb().from("meet_team_devices").select("email,name,expires_at").eq("token_hash", hash).maybeSingle();
+  if (!data || Date.parse(data.expires_at as string) < Date.now()) return null;
+  await sb()
+    .from("meet_team_devices")
+    .update({ last_used_at: new Date().toISOString(), expires_at: new Date(Date.now() + DEVICE_DAYS * 86_400_000).toISOString() })
+    .eq("token_hash", hash);
+  return { email: data.email as string, name: (data.name as string | null) ?? (data.email as string) };
+}
+
 // ---------- Wartebereich ----------
 
 /** So lange gilt jemand im Wartebereich als da (fragt alle 2 s nach) */

@@ -1,5 +1,4 @@
-import { requireUser } from "@/lib/server/auth";
-import { getMember } from "@/lib/server/members";
+import { meetTeamUser } from "@/lib/server/meet-team";
 import { joinRoom, knock, MeetError, roomView } from "@/lib/server/meet";
 import { recordingEnabled } from "@/lib/server/meet-recording";
 
@@ -33,9 +32,7 @@ export async function POST(request: Request, { params }: Context) {
   try {
     // GRID-Team (übers Intranet angemeldet): direkt in den Call; alle anderen
     // klopfen an und warten, bis jemand aus dem Team sie annimmt
-    const member = await requireUser(request)
-      .then((token) => getMember(token.email))
-      .catch(() => null);
+    const member = await meetTeamUser(request);
     if (member) return Response.json({ ...(await joinRoom(code, String(body.name ?? ""))), host: true }, { headers });
     return Response.json(await knock(code, String(body.name ?? "")), { headers });
   } catch (error) {

@@ -41,6 +41,32 @@ const loadSdk = () => (sdkPromise ??= import("@azure/communication-calling"));
 
 const NAME_KEY = "grid-meet-name";
 const NOISE_KEY = "grid-meet-noise";
+/** Geräte-Kennung fürs GRID-Team (einmal übers Intranet verbunden) */
+const TEAM_KEY = "grid-meet-team";
+
+function teamToken() {
+  try {
+    return localStorage.getItem(TEAM_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Anfragen fürs Team: auf meet.… mit Geräte-Kennung, im Intranet mit Konto */
+async function teamApi<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = teamToken();
+  if (window.location.hostname.startsWith("meet.") || token) {
+    const response = await fetch(path, {
+      ...init,
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(token ? { "x-grid-team": token } : {}), ...init.headers },
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error ?? "Hat nicht geklappt");
+    return data as T;
+  }
+  return api<T>(path, init);
+}
 
 /** Filter am eigenen Mikrofon (wie in Teams): Echo-Unterdrückung immer an
  * (sonst hören die anderen sich selbst, wenn jemand ohne Kopfhörer spricht),
@@ -308,6 +334,18 @@ export function MeetRoom({ code }: { code: string }) {
   const cameraInfo = useRef<VideoDeviceInfo | null>(null);
   const leaving = useRef(false);
   const audio = useRef<AudioContext | null>(null);
+
+  // Vom Intranet zurück (Gerät verbinden): Kennung aus #team=… merken
+  useEffect(() => {
+    const match = window.location.hash.match(/team=([^&]+)/);
+    if (!match) return;
+    try {
+      localStorage.setItem(TEAM_KEY, decodeURIComponent(match[1]));
+    } catch {
+      // ohne Speicher geht es nur übers Intranet
+    }
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, []);
   const recorder = useRef<CallRecorder | null>(null);
   // Geräuschunterdrückung: Wunsch (an/aus) und was tatsächlich läuft
   const [noise, setNoise] = useState(true);
@@ -397,7 +435,7 @@ export function MeetRoom({ code }: { code: string }) {
     let known = new Set<string>();
     async function poll() {
       try {
-        const list = await api<{ id: string; name: string }[]>(`/api/meet/${code}/warteraum`);
+        const list = await teamApi<{ id: string; name: string }[]>(`/api/meet/${code}/warteraum`);
         if (stop) return;
         if (list.some((l) => !known.has(l.id)) && audio.current) {
           const tone = audio.current.createOscillator();
@@ -572,7 +610,7 @@ export function MeetRoom({ code }: { code: string }) {
   async function decide(id: string, admit: boolean) {
     setDeciding(id);
     try {
-      setLobby(await api<{ id: string; name: string }[]>(`/api/meet/${code}/warteraum`, { method: "POST", body: JSON.stringify({ id, admit }) }));
+      setLobby(await teamApi<{ id: string; name: string }[]>(`/api/meet/${code}/warteraum`, { method: "POST", body: JSON.stringify({ id, admit }) }));
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Hat nicht geklappt");
     }
@@ -591,8 +629,10 @@ export function MeetRoom({ code }: { code: string }) {
     }
     try {
       // Übers Intranet (nicht meet.…) mit GRID-Konto: direkt rein, ohne Wartebereich
-      let auth: Record<string, string> = {};
-      if (!window.location.hostname.startsWith("meet.")) {
+      // Verbundenes Gerät (auch über Outlook-Links): ebenfalls direkt rein
+      const device = teamToken();
+      let auth: Record<string, string> = device ? { "x-grid-team": device } : {};
+      if (!device && !window.location.hostname.startsWith("meet.")) {
         const token = await Promise.race([getIdToken().catch(() => null), new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000))]);
         if (token) auth = { Authorization: `Bearer ${token}` };
       }
@@ -1014,11 +1054,17 @@ export function MeetRoom({ code }: { code: string }) {
             )}
             {phase !== "knocking" && typeof window !== "undefined" && window.location.hostname.startsWith("meet.") && (
               <p className="text-xs text-snow/55">
-                Aus dem GRID-Team?{" "}
-                <a href={`${window.location.origin.replace("//meet.", "//intranet.")}/m/${code}`} className="font-medium text-snow underline underline-offset-2">
-                  Mit deinem Konto beitreten
-                </a>{" "}
-                (ohne Wartebereich)
+                {teamToken() ? (
+                  "Dieses Gerät ist mit dem GRID-Team verbunden: du kommst direkt rein und kannst Wartende annehmen."
+                ) : (
+                  <>
+                    Aus dem GRID-Team?{" "}
+                    <a href={`${window.location.origin.replace("//meet.", "//intranet.")}/meet-verbinden?code=${code}`} className="font-medium text-snow underline underline-offset-2">
+                      Dieses Gerät einmalig verbinden
+                    </a>{" "}
+                    (danach direkt rein, auch über Outlook-Links)
+                  </>
+                )}
               </p>
             )}
             {view.recording && (
