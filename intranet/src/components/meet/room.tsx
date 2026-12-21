@@ -172,7 +172,11 @@ function Tile({ participant, className }: { participant: RemoteParticipant; clas
   return (
     <div className={clsx("relative min-h-0 overflow-hidden rounded-2xl bg-surface ring-2 ring-transparent transition-shadow", participant.isSpeaking && "ring-success", className)}>
       {video ? (
-        <StreamView key={video.id} stream={video} />
+        // Ganzes Bild zeigen statt zuschneiden (Handy hochkant): Rand wie bei
+        // Teams schwarz, unabhängig vom Hell-/Dunkelmodus, weil es Videofläche ist
+        <div className="absolute inset-0 bg-black">
+          <StreamView key={video.id} stream={video} fit />
+        </div>
       ) : (
         <div className="absolute inset-0 grid place-items-center">
           <Avatar name={name} className="h-20 w-20 text-2xl" />
