@@ -44,7 +44,9 @@ export type SeriesRun = { created: number; finalized: number; sent: number; erro
 function addressFor(series: Series): BillingAddress {
   const c = series.customers;
   if (c?.street && c.city) {
-    return { company_name: c.name, street: c.street, zip_code: c.zip ?? "", city: c.city, country: c.country ?? "DE" };
+    // Zusätze der Vorlage (z. B. „c/o Shoosters“) behalten, die kennt der Kunde nicht
+    const extra = { suffix_1: series.address?.suffix_1 ?? null, suffix_2: series.address?.suffix_2 ?? null };
+    return { company_name: c.name, ...extra, street: c.street, zip_code: c.zip ?? "", city: c.city, country: c.country ?? "DE" };
   }
   return series.address ?? { company_name: c?.name ?? "" };
 }
